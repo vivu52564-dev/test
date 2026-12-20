@@ -28,6 +28,7 @@ for _, parent in ipairs({ PlayerGui, uiParent }) do
 end
 
 local AFK_HEIGHT_OFFSET = 100
+local AFK_FLY_SPEED = 450 -- Toc do luot len troi (studs/giay)
 local ELF_SLIDE_RANGE = 3.2
 local ELF_SLIDE_SPEED = 4.2
 local ELF_RUN_SPEED = 34
@@ -57,6 +58,7 @@ local afkLockedCFrame = nil
 local afkLockedRound = 0
 local afkTeleportedOnce = false
 local isStartingAfk = false
+local activeAfkTween = nil
 
 local savedAfkState = false
 local savedCollectState = false
@@ -353,6 +355,13 @@ local function getHrp()
     return hrp
 end
 
+local function cancelAfkTween()
+    if activeAfkTween then
+        pcall(function() activeAfkTween:Cancel() end)
+        activeAfkTween = nil
+    end
+end
+
 -- Noclip nhe: chi tat va cham tren cac bo phan co the (tru HRP) khi farm Elf
 local savedPartCollide = {}
 local noclipActive = false
@@ -399,6 +408,7 @@ local function setElfHoldW(active)
 end
 
 local function unanchorForMove(char, hrp, hum)
+    cancelAfkTween()
     if hrp then hrp.Anchored = false end
     if hum then
         hum.PlatformStand = false
@@ -510,7 +520,7 @@ local function getRoundState()
     return true
 end
 
--- Tele 1 lan len cao theo round, sau do khoa cung CFrame + Anchored o Heartbeat
+-- Luot toc do cao len troi theo round, sau do khoa cung CFrame + Anchored o Heartbeat
 local function ensureAfkAnchor(hrp)
     if not hrp then return nil end
     if afkLockedCFrame and afkLockedRound == roundId and roundId > 0 then
@@ -539,23 +549,60 @@ local function lockAfkOnly(hrp)
     end
 end
 
-local function startAfkFarmNow(hrp, forceTeleport)
+local function startAfkFarmNow(hrp, forceFly)
     if not hrp or isStartingAfk then return end
     if afkPendingStart or not getRoundState() then return end
     if AutoElfEnabled and elfArming then return end
 
     isStartingAfk = true
+    cancelAfkTween()
     setElfHoldW(false)
     setElfNoclip(hrp.Parent, false)
 
     local targetCf = ensureAfkAnchor(hrp)
-    if targetCf and (forceTeleport or not afkTeleportedOnce) then
+    if targetCf and (forceFly or not afkTeleportedOnce) then
+        local dist = (hrp.Position - targetCf.Position).Magnitude
+        if dist > 2 then
+            local duration = math.clamp(dist / AFK_FLY_SPEED, 0.08, 1.5)
+            hrp.Anchored = false
+            hrp.AssemblyLinearVelocity = Vector3.zero
+            hrp.AssemblyAngularVelocity = Vector3.zero
+
+            local tween = TweenService:Create(
+                hrp,
+                TweenInfo.new(duration, Enum.EasingStyle.Linear),
+                { CFrame = targetCf }
+            )
+            activeAfkTween = tween
+            tween:Play()
+
+            local completed = false
+            local conn
+            conn = tween.Completed:Connect(function()
+                completed = true
+                if conn then conn:Disconnect() end
+            end)
+
+            while not completed do
+                if not AfkFarmEnabled or afkPendingStart or not getRoundState()
+                    or (AutoElfEnabled and elfArming and activeElf)
+                    or (AutoItemEnabled and activeTarget) then
+                    cancelAfkTween()
+                    isStartingAfk = false
+                    return
+                end
+                if not hrp or not hrp.Parent then
+                    cancelAfkTween()
+                    isStartingAfk = false
+                    return
+                end
+                hrp.AssemblyLinearVelocity = Vector3.zero
+                hrp.AssemblyAngularVelocity = Vector3.zero
+                task.wait()
+            end
+            activeAfkTween = nil
+        end
         afkTeleportedOnce = true
-        hrp.Anchored = false
-        hrp.AssemblyLinearVelocity = Vector3.zero
-        hrp.AssemblyAngularVelocity = Vector3.zero
-        hrp.CFrame = targetCf
-        task.wait(0.08)
     end
 
     if AfkFarmEnabled and not afkPendingStart and getRoundState() and not (AutoElfEnabled and elfArming) then
@@ -907,6 +954,7 @@ task.spawn(function()
             wasInRound = true
             roundId = roundId + 1
             roundStartedAt = os.clock()
+            cancelAfkTween()
             afkLockedCFrame = nil
             afkLockedRound = 0
             afkTeleportedOnce = false
@@ -914,6 +962,7 @@ task.spawn(function()
         elseif not inRound then
             wasInRound = false
             roundStartedAt = 0
+            cancelAfkTween()
             afkLockedCFrame = nil
             afkLockedRound = 0
             afkTeleportedOnce = false
@@ -954,7 +1003,7 @@ RunService.Stepped:Connect(function()
     end
 end)
 
--- Khoa cung AFK FARM tren cao o Heartbeat (nhuong cho AUTO CAUGHT BOT va AUTO TOKEN khi co muc tieu)
+-- Khoa cung AFK FARM tren cao o Heartbeat (sau khi luot len xong, nhuong cho AUTO CAUGHT BOT va AUTO TOKEN)
 RunService.Heartbeat:Connect(function()
     if not AfkFarmEnabled or afkPendingStart or isStartingAfk then return end
     if AutoElfEnabled and elfArming and activeElf then return end
@@ -964,13 +1013,11 @@ RunService.Heartbeat:Connect(function()
     local _, hrp = getCharacterAndParts()
     if not hrp then return end
 
-    if not afkLockedCFrame then
-        ensureAfkAnchor(hrp)
-    end
-    if not afkTeleportedOnce and afkLockedCFrame then
-        afkTeleportedOnce = true
-        hrp.Anchored = false
-        hrp.CFrame = afkLockedCFrame
+    if not afkTeleportedOnce then
+        task.spawn(function()
+            startAfkFarmNow(hrp, true)
+        end)
+        return
     end
     lockAfkOnly(hrp)
 end)
@@ -1097,6 +1144,7 @@ task.spawn(function()
                     if entry and entry.target and entry.target.Parent then
                         local target, part = entry.target, entry.part
                         local startClock, collected = os.clock(), false
+                        cancelAfkTween()
                         hrp.Anchored = false
                         while AutoItemEnabled and not (elfArming and activeElf) do
                             local stillInRound = getRoundState()
@@ -1136,6 +1184,7 @@ local function setupCharacter(char)
 end
 
 LocalPlayer.CharacterAdded:Connect(function(char)
+    cancelAfkTween()
     setElfHoldW(false)
     setupCharacter(char)
     afkLockedCFrame, afkLockedRound, afkTeleportedOnce = nil, 0, false
@@ -1155,7 +1204,10 @@ AutoItemBtn.Activated:Connect(function()
     table.clear(skippedTargets)
     updateButtonVisuals()
     local hrp = getHrp()
-    if AutoItemEnabled and hrp and not (elfArming and activeElf) then hrp.Anchored = false end
+    if AutoItemEnabled and hrp and not (elfArming and activeElf) then
+        cancelAfkTween()
+        hrp.Anchored = false
+    end
 end)
 
 AutoElfBtn.Activated:Connect(function()
@@ -1170,6 +1222,7 @@ end)
 
 AfkFarmBtn.Activated:Connect(function()
     if AfkFarmEnabled or afkPendingStart then
+        cancelAfkTween()
         AfkFarmEnabled, afkPendingStart, savedAfkState = false, false, false
         afkLockedCFrame, afkLockedRound, afkTeleportedOnce = nil, 0, false
         setElfHoldW(false)
@@ -1193,7 +1246,9 @@ AfkFarmBtn.Activated:Connect(function()
     AfkFarmEnabled, savedAfkState = true, true
     if lastItemCount == 0 and lastElfCount == 0 then pausedNoItems = true end
     updateButtonVisuals()
-    startAfkFarmNow(hrp, true)
+    task.spawn(function()
+        startAfkFarmNow(hrp, true)
+    end)
 end)
 
 task.spawn(function()
