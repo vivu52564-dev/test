@@ -27,8 +27,9 @@ for _, parent in ipairs({ PlayerGui, uiParent }) do
     end)
 end
 
-local AFK_HEIGHT_OFFSET = 100
-local AFK_PLATFORM_SIZE = Vector3.new(60, 2, 60)
+local AFK_PLATFORM_POS = Vector3.new(0, 1000, 0)
+local AFK_PLATFORM_SIZE = Vector3.new(120, 2, 120)
+local AFK_PLATFORM_COLOR = Color3.fromRGB(255, 255, 255)
 local ELF_SLIDE_RANGE = 3.2
 local ELF_SLIDE_SPEED = 4.2
 local ELF_RUN_SPEED = 34
@@ -55,8 +56,6 @@ local lastItemCount = 0
 local lastElfCount = 0
 
 local afkPlatform = nil
-local afkPlatformPos = nil
-local afkPlatformRound = 0
 local afkTeleportedOnce = false
 local isStartingAfk = false
 
@@ -355,42 +354,38 @@ local function getHrp()
     return hrp
 end
 
--- Mat phang AFK tren cao
+-- Mat phang AFK nhin thay duoc mau trang tai (0, 1000, 0)
 local function destroyAfkPlatform()
-    if afkPlatform then
-        pcall(function() afkPlatform:Destroy() end)
-        afkPlatform = nil
+    for _, obj in ipairs(workspace:GetChildren()) do
+        if obj.Name == "EvadeAfkPlatform" then
+            pcall(function() obj:Destroy() end)
+        end
     end
-    afkPlatformPos = nil
-    afkPlatformRound = 0
+    afkPlatform = nil
 end
 
-local function ensureAfkPlatform(hrp)
-    if not hrp then return nil, nil end
-    if afkPlatform and afkPlatform.Parent and afkPlatformRound == roundId and roundId > 0 and afkPlatformPos then
-        return afkPlatform, afkPlatformPos
+local function ensureAfkPlatform()
+    if afkPlatform and afkPlatform.Parent then
+        return afkPlatform, AFK_PLATFORM_POS
     end
 
     destroyAfkPlatform()
-    local p = hrp.Position
-    local platPos = Vector3.new(p.X, p.Y + AFK_HEIGHT_OFFSET, p.Z)
 
     local part = Instance.new("Part")
     part.Name = "EvadeAfkPlatform"
     part.Size = AFK_PLATFORM_SIZE
-    part.Position = platPos
+    part.Position = AFK_PLATFORM_POS
     part.Anchored = true
     part.CanCollide = true
-    part.Transparency = 1
-    part.Material = Enum.Material.SmoothPlastic
+    part.Transparency = 0.25
+    part.Material = Enum.Material.Neon
+    part.Color = AFK_PLATFORM_COLOR
     part.TopSurface = Enum.SurfaceType.Smooth
     part.BottomSurface = Enum.SurfaceType.Smooth
     part.Parent = workspace
 
     afkPlatform = part
-    afkPlatformPos = platPos
-    afkPlatformRound = roundId
-    return part, platPos
+    return part, AFK_PLATFORM_POS
 end
 
 -- Noclip nhe: chi tat va cham tren cac bo phan co the (tru HRP) khi farm Elf
@@ -493,7 +488,6 @@ end
 
 local lastGuiScan = 0
 local cachedPlayBtn = nil
-local cachedIntermission = false
 
 local function refreshGuiCache()
     local now = os.clock()
@@ -501,7 +495,6 @@ local function refreshGuiCache()
     lastGuiScan = now
 
     local playBtn = nil
-    local intermission = false
 
     for _, g in ipairs(PlayerGui:GetDescendants()) do
         if not g:IsDescendantOf(ScreenGui) then
@@ -517,18 +510,10 @@ local function refreshGuiCache()
                     cur = cur.Parent
                 end
             end
-
-            if g:IsA("TextLabel") and isShown(g) then
-                local txt = string.lower(g.Text or "")
-                if string.find(txt, "intermission", 1, true) then
-                    intermission = true
-                end
-            end
         end
     end
 
     cachedPlayBtn = playBtn
-    cachedIntermission = intermission
 end
 
 local function findPlayButton()
@@ -544,32 +529,35 @@ local function getRoundState()
     if not hrp then return false end
     refreshGuiCache()
     if findPlayButton() then return false end
-    if cachedIntermission or workspace:GetAttribute("Intermission") == true then
-        return false
-    end
     return true
 end
 
-local function teleportToAfkPlatform(hrp, forceTeleport)
+local function teleportToAfkPlatform(hrp, forceMove)
     if not hrp then return end
-    local _, platPos = ensureAfkPlatform(hrp)
+    local _, platPos = ensureAfkPlatform()
     if not platPos then return end
+
     local standPos = platPos + Vector3.new(0, AFK_PLATFORM_SIZE.Y * 0.5 + 3.2, 0)
-    if forceTeleport or not afkTeleportedOnce or (hrp.Position - standPos).Magnitude > 22 then
-        afkTeleportedOnce = true
-        local _, _, hum = getCharacterAndParts()
-        if hum then
-            hum.PlatformStand = false
-            hum.Sit = false
-        end
-        hrp.Anchored = false
-        hrp.AssemblyLinearVelocity = Vector3.zero
-        hrp.AssemblyAngularVelocity = Vector3.zero
-        hrp.CFrame = CFrame.new(standPos)
+    local dist = (hrp.Position - standPos).Magnitude
+
+    if not forceMove and afkTeleportedOnce and dist <= 22 then
+        return
     end
+
+    afkTeleportedOnce = true
+    local _, _, hum = getCharacterAndParts()
+    if hum then
+        hum.PlatformStand = false
+        hum.Sit = false
+    end
+
+    hrp.Anchored = false
+    hrp.AssemblyLinearVelocity = Vector3.zero
+    hrp.AssemblyAngularVelocity = Vector3.zero
+    hrp.CFrame = CFrame.new(standPos)
 end
 
-local function startAfkFarmNow(hrp, forceTeleport)
+local function startAfkFarmNow(hrp, forceMove)
     if not hrp or isStartingAfk then return end
     if afkPendingStart or not getRoundState() then return end
     if AutoElfEnabled and elfArming then return end
@@ -578,7 +566,7 @@ local function startAfkFarmNow(hrp, forceTeleport)
     setElfHoldW(false)
     setElfNoclip(hrp.Parent, false)
 
-    teleportToAfkPlatform(hrp, forceTeleport)
+    teleportToAfkPlatform(hrp, forceMove)
     task.wait(0.05)
     isStartingAfk = false
 end
@@ -926,13 +914,12 @@ task.spawn(function()
             wasInRound = true
             roundId = roundId + 1
             roundStartedAt = os.clock()
-            destroyAfkPlatform()
+            ensureAfkPlatform()
             afkTeleportedOnce = false
             clearRoundItemCache()
         elseif not inRound then
             wasInRound = false
             roundStartedAt = 0
-            destroyAfkPlatform()
             afkTeleportedOnce = false
             clearRoundItemCache()
             lastItemCount, lastElfCount, noItemTimer = 0, 0, 0
@@ -971,7 +958,7 @@ RunService.Stepped:Connect(function()
     end
 end)
 
--- Dam bao nguoi choi o tren mat phang AFK (nhuong cho AUTO CAUGHT BOT va AUTO TOKEN khi co muc tieu)
+-- Dam bao nguoi choi luon o tren mat phang AFK tai (0, 1000, 0) (nhuong cho AUTO CAUGHT BOT va AUTO TOKEN khi co muc tieu)
 RunService.Heartbeat:Connect(function()
     if not AfkFarmEnabled or afkPendingStart or isStartingAfk then return end
     if AutoElfEnabled and elfArming and activeElf then return end
@@ -1162,7 +1149,9 @@ AutoItemBtn.Activated:Connect(function()
     table.clear(skippedTargets)
     updateButtonVisuals()
     local hrp = getHrp()
-    if AutoItemEnabled and hrp and not (elfArming and activeElf) then hrp.Anchored = false end
+    if AutoItemEnabled and hrp and not (elfArming and activeElf) then
+        hrp.Anchored = false
+    end
 end)
 
 AutoElfBtn.Activated:Connect(function()
