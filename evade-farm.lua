@@ -23,7 +23,10 @@ for _, parent in ipairs({ PlayerGui, uiParent }) do
 	end)
 end
 
-local CONFIG_FILE = "EvadeSafeMobile_config.json"
+local CONFIG_FOLDER = "Workspace"
+local CONFIG_FILE = CONFIG_FOLDER .. "/EvadeSafeMobile_config.json"
+local LEGACY_CONFIG_FILE = "EvadeSafeMobile_config.json"
+
 local AFK_PLATFORM_POSITIONS = {
 	Vector3.new(0, 1000, 0),
 	Vector3.new(600, 1000, 600),
@@ -59,16 +62,42 @@ local function getFallbackStore()
 	return env.__EvadeSafeMobileConfig
 end
 
-local function loadSavedConfig()
-	local data = nil
-	if type(isfile) == "function" and type(readfile) == "function" then
+local function ensureConfigFolder()
+	if type(makefolder) == "function" then
 		pcall(function()
-			if isfile(CONFIG_FILE) then
-				local decoded = HttpService:JSONDecode(readfile(CONFIG_FILE))
-				if type(decoded) == "table" then data = decoded end
+			if type(isfolder) == "function" then
+				if not isfolder(CONFIG_FOLDER) then makefolder(CONFIG_FOLDER) end
+			else
+				makefolder(CONFIG_FOLDER)
 			end
 		end)
 	end
+end
+
+local function readJsonFile(path)
+	if type(isfile) == "function" and type(readfile) == "function" then
+		local ok, decoded = pcall(function()
+			if not isfile(path) then return nil end
+			return HttpService:JSONDecode(readfile(path))
+		end)
+		if ok and type(decoded) == "table" then return decoded end
+	end
+	return nil
+end
+
+local function writeConfigPayload(payload)
+	local encoded = HttpService:JSONEncode(payload)
+	ensureConfigFolder()
+	if type(writefile) == "function" then
+		local wrote = pcall(function() writefile(CONFIG_FILE, encoded) end)
+		if not wrote then
+			pcall(function() writefile(LEGACY_CONFIG_FILE, encoded) end)
+		end
+	end
+end
+
+local function loadSavedConfig()
+	local data = readJsonFile(CONFIG_FILE) or readJsonFile(LEGACY_CONFIG_FILE)
 	if type(data) ~= "table" then
 		data = getFallbackStore()
 	end
@@ -80,6 +109,16 @@ local function loadSavedConfig()
 		activePlatformIndex = data.platformIndex
 	end
 	savedAfkState = AfkFarmEnabled
+
+	if type(isfile) ~= "function" or (not isfile(CONFIG_FILE) and not isfile(LEGACY_CONFIG_FILE)) then
+		writeConfigPayload({
+			afk = AfkFarmEnabled,
+			token = AutoItemEnabled,
+			elf = AutoElfEnabled,
+			antiNextbot = AntiNextbotEnabled,
+			platformIndex = activePlatformIndex,
+		})
+	end
 end
 
 local function saveConfig()
@@ -93,12 +132,7 @@ local function saveConfig()
 	local store = getFallbackStore()
 	store.afk, store.token, store.elf, store.antiNextbot, store.platformIndex =
 		payload.afk, payload.token, payload.elf, payload.antiNextbot, payload.platformIndex
-
-	if type(writefile) == "function" then
-		pcall(function()
-			writefile(CONFIG_FILE, HttpService:JSONEncode(payload))
-		end)
-	end
+	writeConfigPayload(payload)
 end
 
 loadSavedConfig()
