@@ -1,5 +1,6 @@
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
+local HttpService = game:GetService("HttpService")
 local VirtualUser = game:GetService("VirtualUser")
 local GuiService = game:GetService("GuiService")
 
@@ -22,12 +23,13 @@ for _, parent in ipairs({ PlayerGui, uiParent }) do
 	end)
 end
 
+local CONFIG_FILE = "EvadeSafeMobile_config.json"
 local AFK_PLATFORM_POSITIONS = {
 	Vector3.new(0, 1000, 0),
 	Vector3.new(600, 1000, 600),
 }
 local AFK_PLATFORM_SIZE = Vector3.new(120, 2, 120)
-local AFK_PLATFORM_COLOR = Color3.fromRGB(163, 162, 165) -- Xam mac dinh Roblox (Medium stone grey)
+local AFK_PLATFORM_COLOR = Color3.fromRGB(163, 162, 165) -- Xam mac dinh Roblox
 local AFK_PLATFORM_MATERIAL = Enum.Material.SmoothPlastic
 local DODGE_DISTANCE = 35
 local DODGE_COOLDOWN = 0.45
@@ -50,6 +52,56 @@ local activeTarget, activeElf = nil, nil
 local skippedTargets, skippedElves = {}, {}
 local lastDodgeTime = 0
 local dodgeActive = false
+
+local function getFallbackStore()
+	local env = (type(getgenv) == "function") and getgenv() or _G
+	env.__EvadeSafeMobileConfig = env.__EvadeSafeMobileConfig or {}
+	return env.__EvadeSafeMobileConfig
+end
+
+local function loadSavedConfig()
+	local data = nil
+	if type(isfile) == "function" and type(readfile) == "function" then
+		pcall(function()
+			if isfile(CONFIG_FILE) then
+				local decoded = HttpService:JSONDecode(readfile(CONFIG_FILE))
+				if type(decoded) == "table" then data = decoded end
+			end
+		end)
+	end
+	if type(data) ~= "table" then
+		data = getFallbackStore()
+	end
+	AfkFarmEnabled = data.afk == true
+	AutoItemEnabled = data.token == true
+	AutoElfEnabled = data.elf == true
+	AntiNextbotEnabled = data.antiNextbot == true
+	if type(data.platformIndex) == "number" and AFK_PLATFORM_POSITIONS[data.platformIndex] then
+		activePlatformIndex = data.platformIndex
+	end
+	savedAfkState = AfkFarmEnabled
+end
+
+local function saveConfig()
+	local payload = {
+		afk = AfkFarmEnabled,
+		token = AutoItemEnabled,
+		elf = AutoElfEnabled,
+		antiNextbot = AntiNextbotEnabled,
+		platformIndex = activePlatformIndex,
+	}
+	local store = getFallbackStore()
+	store.afk, store.token, store.elf, store.antiNextbot, store.platformIndex =
+		payload.afk, payload.token, payload.elf, payload.antiNextbot, payload.platformIndex
+
+	if type(writefile) == "function" then
+		pcall(function()
+			writefile(CONFIG_FILE, HttpService:JSONEncode(payload))
+		end)
+	end
+end
+
+loadSavedConfig()
 
 local THEME = {
 	bg = Color3.fromRGB(16, 19, 27),
@@ -482,6 +534,7 @@ RunService.Heartbeat:Connect(function()
 				activePlatformIndex = targetIndex
 				afkTeleportedOnce = true
 				tpInstant(hrp, hum, getStandPos(targetIndex))
+				saveConfig()
 			end
 			return
 		else
@@ -606,6 +659,7 @@ AutoItemBtn.Activated:Connect(function()
 	activeTarget = nil
 	table.clear(skippedTargets)
 	updateVisuals()
+	saveConfig()
 end)
 
 AutoElfBtn.Activated:Connect(function()
@@ -615,6 +669,7 @@ AutoElfBtn.Activated:Connect(function()
 	setNoclip(LocalPlayer.Character, false)
 	table.clear(skippedElves)
 	updateVisuals()
+	saveConfig()
 end)
 
 AntiNextbotBtn.Activated:Connect(function()
@@ -622,6 +677,7 @@ AntiNextbotBtn.Activated:Connect(function()
 	dodgeActive = false
 	if AntiNextbotEnabled then ensurePlatforms() end
 	updateVisuals()
+	saveConfig()
 end)
 
 AfkFarmBtn.Activated:Connect(function()
@@ -630,12 +686,28 @@ AfkFarmBtn.Activated:Connect(function()
 		afkTeleportedOnce = false
 		if not AntiNextbotEnabled then destroyPlatforms() end
 		updateVisuals()
+		saveConfig()
 		return
 	end
 	AfkFarmEnabled, savedAfkState = true, true
 	updateVisuals()
+	saveConfig()
 	isStartingAfk = true
 	tpAfkOnce(true, activePlatformIndex)
 	task.wait(0.05)
 	isStartingAfk = false
+end)
+
+-- Tu dong kich hoat lai theo cau hinh da luu khi chay script
+task.defer(function()
+	if AfkFarmEnabled or AntiNextbotEnabled then
+		ensurePlatforms()
+	end
+	if AfkFarmEnabled then
+		task.wait(0.4)
+		isStartingAfk = true
+		tpAfkOnce(true, activePlatformIndex)
+		task.wait(0.05)
+		isStartingAfk = false
+	end
 end)
