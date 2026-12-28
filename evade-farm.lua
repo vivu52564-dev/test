@@ -1,6 +1,7 @@
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local HttpService = game:GetService("HttpService")
+local TeleportService = game:GetService("TeleportService")
 local VirtualUser = game:GetService("VirtualUser")
 local GuiService = game:GetService("GuiService")
 
@@ -23,233 +24,152 @@ for _, parent in ipairs({ PlayerGui, uiParent }) do
 	end)
 end
 
-local CONFIG_FOLDER = "Workspace"
-local CONFIG_FILE = CONFIG_FOLDER .. "/EvadeSafeMobile_config.json"
+local CONFIG_FILE = "Workspace/EvadeSafeMobile_config.json"
 local LEGACY_CONFIG_FILE = "EvadeSafeMobile_config.json"
 
-local AFK_PLATFORM_POSITIONS = {
-	Vector3.new(0, 1000, 0),
-	Vector3.new(600, 1000, 600),
-}
+local AFK_PLATFORM_POSITIONS = { Vector3.new(0, 1000, 0), Vector3.new(600, 1000, 600) }
 local AFK_PLATFORM_SIZE = Vector3.new(120, 2, 120)
-local AFK_PLATFORM_COLOR = Color3.fromRGB(163, 162, 165) -- Xam mac dinh Roblox
+local AFK_PLATFORM_COLOR = Color3.fromRGB(163, 162, 165)
 local AFK_PLATFORM_MATERIAL = Enum.Material.SmoothPlastic
-local DODGE_DISTANCE = 35
-local DODGE_COOLDOWN = 0.45
-local ELF_SLIDE_RANGE = 3.2
-local ELF_SLIDE_SPEED = 4.2
-local ELF_RUN_SPEED = 34
-local PER_ITEM_TIMEOUT = 6
-local PER_ELF_TIMEOUT = 12
+local DODGE_DISTANCE, DODGE_COOLDOWN = 35, 0.45
+local ELF_SLIDE_RANGE, ELF_SLIDE_SPEED, ELF_RUN_SPEED = 3.2, 4.2, 34
+local PER_ITEM_TIMEOUT, PER_ELF_TIMEOUT = 6, 12
 local TICKET_ROOT_NAME = "Tickets"
+local TOUCH_ID, HOP_COOLDOWN = 73, 12
+
+-- Joystick pull config: giữ từ 800 kéo xuống 700
+local JOY_CENTER_POS = Vector2.new(0, 800)
+local JOY_PULL_POS = Vector2.new(0, 700)
+local JOY_TOUCH_ID = 31
+
+local PATH_AUTO_JOIN = { "HomePage", "Root", "MainMenu", "Center", "Buttons", "Frame", "B", "ImageButton" }
+local PATH_AUTO_EXIT = { "Shared", "Popups", "Rewards", "Frame", "Entire", "Tabs", "Mover", "Exit" }
 
 local VirtualInputManager = nil
 pcall(function() VirtualInputManager = game:GetService("VirtualInputManager") end)
-local isHoldingElfW = false
 
-local AfkFarmEnabled, AutoItemEnabled, AutoElfEnabled, AntiNextbotEnabled = false, false, false, false
+local AfkFarmEnabled, AutoItemEnabled, AutoElfEnabled, AntiNextbotEnabled, HopOnDownEnabled = false, false, false, false, false
 local elfArming, afkPendingStart, savedAfkState = false, false, false
 local afkPlatforms, afkTeleportedOnce, isStartingAfk = {}, false, false
 local activePlatformIndex = 1
 local activeTarget, activeElf = nil, nil
 local skippedTargets, skippedElves = {}, {}
-local lastDodgeTime = 0
-local dodgeActive = false
+local lastDodgeTime, lastHopTime, lastAutoUiClick, lastTouch = 0, 0, 0, 0
+local isHopping, dodgeActive, joyHeld = false, false, false
+local StatusLabel = nil
 
-local function getFallbackStore()
+local function saveConfig()
+	local payload = {
+		afk = AfkFarmEnabled, token = AutoItemEnabled, elf = AutoElfEnabled,
+		antiNextbot = AntiNextbotEnabled, hopOnDown = HopOnDownEnabled,
+		platformIndex = activePlatformIndex,
+	}
 	local env = (type(getgenv) == "function") and getgenv() or _G
-	env.__EvadeSafeMobileConfig = env.__EvadeSafeMobileConfig or {}
-	return env.__EvadeSafeMobileConfig
-end
-
-local function ensureConfigFolder()
-	if type(makefolder) == "function" then
-		pcall(function()
-			if type(isfolder) == "function" then
-				if not isfolder(CONFIG_FOLDER) then makefolder(CONFIG_FOLDER) end
-			else
-				makefolder(CONFIG_FOLDER)
-			end
-		end)
-	end
-end
-
-local function readJsonFile(path)
-	if type(isfile) == "function" and type(readfile) == "function" then
-		local ok, decoded = pcall(function()
-			if not isfile(path) then return nil end
-			return HttpService:JSONDecode(readfile(path))
-		end)
-		if ok and type(decoded) == "table" then return decoded end
-	end
-	return nil
-end
-
-local function writeConfigPayload(payload)
-	local encoded = HttpService:JSONEncode(payload)
-	ensureConfigFolder()
+	env.__EvadeSafeMobileConfig = payload
 	if type(writefile) == "function" then
-		local wrote = pcall(function() writefile(CONFIG_FILE, encoded) end)
-		if not wrote then
-			pcall(function() writefile(LEGACY_CONFIG_FILE, encoded) end)
-		end
+		pcall(function()
+			if type(makefolder) == "function" and (type(isfolder) ~= "function" or not isfolder("Workspace")) then
+				makefolder("Workspace")
+			end
+			writefile(CONFIG_FILE, HttpService:JSONEncode(payload))
+		end)
 	end
 end
 
 local function loadSavedConfig()
-	local data = readJsonFile(CONFIG_FILE) or readJsonFile(LEGACY_CONFIG_FILE)
-	if type(data) ~= "table" then
-		data = getFallbackStore()
+	local data = nil
+	if type(isfile) == "function" and type(readfile) == "function" then
+		local path = isfile(CONFIG_FILE) and CONFIG_FILE or (isfile(LEGACY_CONFIG_FILE) and LEGACY_CONFIG_FILE or nil)
+		if path then
+			pcall(function() data = HttpService:JSONDecode(readfile(path)) end)
+		end
 	end
-	AfkFarmEnabled = data.afk == true
-	AutoItemEnabled = data.token == true
-	AutoElfEnabled = data.elf == true
-	AntiNextbotEnabled = data.antiNextbot == true
-	if type(data.platformIndex) == "number" and AFK_PLATFORM_POSITIONS[data.platformIndex] then
-		activePlatformIndex = data.platformIndex
+	if type(data) ~= "table" then
+		local env = (type(getgenv) == "function") and getgenv() or _G
+		data = env.__EvadeSafeMobileConfig
+	end
+	if type(data) == "table" then
+		AfkFarmEnabled = data.afk == true
+		AutoItemEnabled = data.token == true
+		AutoElfEnabled = data.elf == true
+		AntiNextbotEnabled = data.antiNextbot == true
+		HopOnDownEnabled = data.hopOnDown == true
+		if AFK_PLATFORM_POSITIONS[data.platformIndex] then activePlatformIndex = data.platformIndex end
 	end
 	savedAfkState = AfkFarmEnabled
-
-	if type(isfile) ~= "function" or (not isfile(CONFIG_FILE) and not isfile(LEGACY_CONFIG_FILE)) then
-		writeConfigPayload({
-			afk = AfkFarmEnabled,
-			token = AutoItemEnabled,
-			elf = AutoElfEnabled,
-			antiNextbot = AntiNextbotEnabled,
-			platformIndex = activePlatformIndex,
-		})
-	end
+	saveConfig()
 end
-
-local function saveConfig()
-	local payload = {
-		afk = AfkFarmEnabled,
-		token = AutoItemEnabled,
-		elf = AutoElfEnabled,
-		antiNextbot = AntiNextbotEnabled,
-		platformIndex = activePlatformIndex,
-	}
-	local store = getFallbackStore()
-	store.afk, store.token, store.elf, store.antiNextbot, store.platformIndex =
-		payload.afk, payload.token, payload.elf, payload.antiNextbot, payload.platformIndex
-	writeConfigPayload(payload)
-end
-
 loadSavedConfig()
 
 local THEME = {
-	bg = Color3.fromRGB(16, 19, 27),
-	cardOff = Color3.fromRGB(27, 31, 43),
-	cardOn = Color3.fromRGB(20, 56, 44),
-	border = Color3.fromRGB(58, 72, 102),
-	accent = Color3.fromRGB(88, 166, 255),
-	accentDim = Color3.fromRGB(115, 126, 152),
-	on = Color3.fromRGB(64, 214, 134),
-	off = Color3.fromRGB(235, 87, 87),
-	text = Color3.fromRGB(240, 244, 252),
+	bg = Color3.fromRGB(16, 19, 27), cardOff = Color3.fromRGB(27, 31, 43), cardOn = Color3.fromRGB(20, 56, 44),
+	border = Color3.fromRGB(58, 72, 102), accent = Color3.fromRGB(88, 166, 255), accentDim = Color3.fromRGB(115, 126, 152),
+	on = Color3.fromRGB(64, 214, 134), off = Color3.fromRGB(235, 87, 87), text = Color3.fromRGB(240, 244, 252),
 }
 
 local ScreenGui = Instance.new("ScreenGui")
-ScreenGui.Name = "EvadeSafeMobile"
-ScreenGui.ResetOnSpawn = false
-ScreenGui.IgnoreGuiInset = true
-ScreenGui.DisplayOrder = 500
+ScreenGui.Name, ScreenGui.ResetOnSpawn, ScreenGui.IgnoreGuiInset, ScreenGui.DisplayOrder = "EvadeSafeMobile", false, true, 500
 ScreenGui.Parent = uiParent
 
-local ToggleMenuBtn = Instance.new("TextButton")
-ToggleMenuBtn.Size = UDim2.fromOffset(46, 46)
-ToggleMenuBtn.Position = UDim2.fromOffset(16, 190)
-ToggleMenuBtn.BackgroundColor3 = THEME.bg
-ToggleMenuBtn.Text = "HUB"
-ToggleMenuBtn.TextColor3 = THEME.text
-ToggleMenuBtn.Font = Enum.Font.GothamBold
-ToggleMenuBtn.TextSize = 11
-ToggleMenuBtn.Active = true
-ToggleMenuBtn.Parent = ScreenGui
+local ToggleMenuBtn = Instance.new("TextButton", ScreenGui)
+ToggleMenuBtn.Size, ToggleMenuBtn.Position = UDim2.fromOffset(34, 34), UDim2.new(0, 12, 1, -48)
+ToggleMenuBtn.BackgroundColor3, ToggleMenuBtn.Text, ToggleMenuBtn.TextColor3 = THEME.bg, "HUB", THEME.text
+ToggleMenuBtn.Font, ToggleMenuBtn.TextSize, ToggleMenuBtn.Active = Enum.Font.GothamBold, 9, true
 Instance.new("UICorner", ToggleMenuBtn).CornerRadius = UDim.new(1, 0)
 local btnStroke = Instance.new("UIStroke", ToggleMenuBtn)
-btnStroke.Color = THEME.accent
-btnStroke.Thickness = 1.6
+btnStroke.Color, btnStroke.Thickness = THEME.accent, 1.3
 
-local MainFrame = Instance.new("Frame")
-MainFrame.Size = UDim2.fromOffset(228, 250)
-MainFrame.Position = UDim2.fromOffset(74, 190)
-MainFrame.BackgroundColor3 = THEME.bg
-MainFrame.ClipsDescendants = true
-MainFrame.Active = true
-MainFrame.Draggable = true
-MainFrame.Parent = ScreenGui
-Instance.new("UICorner", MainFrame).CornerRadius = UDim.new(0, 14)
+local MainFrame = Instance.new("Frame", ScreenGui)
+MainFrame.Size, MainFrame.Position = UDim2.fromOffset(186, 226), UDim2.new(0, 52, 1, -242)
+MainFrame.BackgroundColor3, MainFrame.ClipsDescendants, MainFrame.Active, MainFrame.Draggable = THEME.bg, true, true, true
+MainFrame.Visible = false
+Instance.new("UICorner", MainFrame).CornerRadius = UDim.new(0, 11)
 local mainStroke = Instance.new("UIStroke", MainFrame)
-mainStroke.Color = THEME.border
-mainStroke.Thickness = 1.2
+mainStroke.Color, mainStroke.Thickness = THEME.border, 1
 
 local Title = Instance.new("TextLabel", MainFrame)
-Title.Size = UDim2.new(1, -24, 0, 38)
-Title.Position = UDim2.fromOffset(14, 0)
-Title.Text = "faim token ( evade )"
-Title.TextColor3 = THEME.text
-Title.BackgroundTransparency = 1
-Title.Font = Enum.Font.GothamBold
-Title.TextSize = 13
-Title.TextXAlignment = Enum.TextXAlignment.Left
+Title.Size, Title.Position = UDim2.new(1, -16, 0, 24), UDim2.fromOffset(9, 0)
+Title.Text, Title.TextColor3, Title.BackgroundTransparency = "evade hub", THEME.text, 1
+Title.Font, Title.TextSize, Title.TextXAlignment = Enum.Font.GothamBold, 10, Enum.TextXAlignment.Left
 
 local function makeSwitchCard(y, label)
 	local card = Instance.new("TextButton", MainFrame)
-	card.Size = UDim2.new(1, -24, 0, 38)
-	card.Position = UDim2.fromOffset(12, y)
-	card.BackgroundColor3 = THEME.cardOff
-	card.Text = ""
-	card.AutoButtonColor = false
-	Instance.new("UICorner", card).CornerRadius = UDim.new(0, 10)
+	card.Size, card.Position = UDim2.new(1, -16, 0, 28), UDim2.fromOffset(8, y)
+	card.BackgroundColor3, card.Text, card.AutoButtonColor = THEME.cardOff, "", false
+	Instance.new("UICorner", card).CornerRadius = UDim.new(0, 8)
 	local stroke = Instance.new("UIStroke", card)
-	stroke.Color = THEME.border
-	stroke.Thickness = 1
+	stroke.Color, stroke.Thickness = THEME.border, 1
 
 	local dot = Instance.new("Frame", card)
-	dot.Size = UDim2.fromOffset(8, 8)
-	dot.Position = UDim2.new(0, 12, 0.5, -4)
-	dot.BackgroundColor3 = THEME.off
-	dot.BorderSizePixel = 0
+	dot.Size, dot.Position = UDim2.fromOffset(6, 6), UDim2.new(0, 8, 0.5, -3)
+	dot.BackgroundColor3, dot.BorderSizePixel = THEME.off, 0
 	Instance.new("UICorner", dot).CornerRadius = UDim.new(1, 0)
 
 	local lbl = Instance.new("TextLabel", card)
-	lbl.Size = UDim2.new(1, -96, 1, 0)
-	lbl.Position = UDim2.fromOffset(28, 0)
-	lbl.Text = label
-	lbl.TextColor3 = THEME.text
-	lbl.BackgroundTransparency = 1
-	lbl.Font = Enum.Font.GothamBold
-	lbl.TextSize = 12
-	lbl.TextXAlignment = Enum.TextXAlignment.Left
+	lbl.Size, lbl.Position = UDim2.new(1, -66, 1, 0), UDim2.fromOffset(19, 0)
+	lbl.Text, lbl.TextColor3, lbl.BackgroundTransparency = label, THEME.text, 1
+	lbl.Font, lbl.TextSize, lbl.TextXAlignment = Enum.Font.GothamBold, 9, Enum.TextXAlignment.Left
 
 	local pill = Instance.new("TextLabel", card)
-	pill.Size = UDim2.fromOffset(48, 22)
-	pill.Position = UDim2.new(1, -58, 0.5, -11)
-	pill.Text = "OFF"
-	pill.TextColor3 = THEME.off
-	pill.BackgroundColor3 = Color3.fromRGB(20, 23, 33)
-	pill.Font = Enum.Font.GothamBold
-	pill.TextSize = 10
+	pill.Size, pill.Position = UDim2.fromOffset(36, 18), UDim2.new(1, -44, 0.5, -9)
+	pill.Text, pill.TextColor3, pill.BackgroundColor3 = "OFF", THEME.off, Color3.fromRGB(20, 23, 33)
+	pill.Font, pill.TextSize = Enum.Font.GothamBold, 8
 	Instance.new("UICorner", pill).CornerRadius = UDim.new(1, 0)
-
 	return card, { dot = dot, pill = pill, stroke = stroke }
 end
 
-local AfkFarmBtn, afkUi = makeSwitchCard(48, "AFK FARM")
-local AutoItemBtn, itemUi = makeSwitchCard(92, "AUTO TOKEN")
-local AutoElfBtn, elfUi = makeSwitchCard(136, "AUTO CAUGHT BOT")
-local AntiNextbotBtn, antiNbUi = makeSwitchCard(180, "ANTI NEXTBOT")
+local AfkFarmBtn, afkUi = makeSwitchCard(26, "AFK FARM")
+local AutoItemBtn, itemUi = makeSwitchCard(58, "AUTO TOKEN")
+local AutoElfBtn, elfUi = makeSwitchCard(90, "AUTO BOT")
+local AntiNextbotBtn, antiNbUi = makeSwitchCard(122, "ANTI NB")
+local HopOnDownBtn, hopDownUi = makeSwitchCard(154, "HOP GỤC")
 
-local MadeLabel = Instance.new("TextLabel", MainFrame)
-MadeLabel.Size = UDim2.new(1, -24, 0, 16)
-MadeLabel.Position = UDim2.fromOffset(12, 226)
-MadeLabel.Text = "made:vivu52564"
-MadeLabel.TextColor3 = THEME.accentDim
-MadeLabel.BackgroundTransparency = 1
-MadeLabel.Font = Enum.Font.Gotham
-MadeLabel.TextSize = 10
+StatusLabel = Instance.new("TextLabel", MainFrame)
+StatusLabel.Size, StatusLabel.Position = UDim2.new(1, -16, 0, 32), UDim2.fromOffset(8, 188)
+StatusLabel.Text, StatusLabel.TextColor3, StatusLabel.BackgroundTransparency = "Ready", THEME.accentDim, 1
+StatusLabel.Font, StatusLabel.TextSize, StatusLabel.TextWrapped = Enum.Font.Gotham, 8.5, true
 
+local function setStatus(t) StatusLabel.Text = tostring(t or "") end
 local function paintCard(card, ui, on)
 	card.BackgroundColor3 = on and THEME.cardOn or THEME.cardOff
 	ui.dot.BackgroundColor3 = on and THEME.on or THEME.off
@@ -257,18 +177,15 @@ local function paintCard(card, ui, on)
 	ui.pill.TextColor3 = on and THEME.on or THEME.off
 	ui.stroke.Color = on and THEME.on or THEME.border
 end
-
 local function updateVisuals()
 	paintCard(AfkFarmBtn, afkUi, AfkFarmEnabled)
 	paintCard(AutoItemBtn, itemUi, AutoItemEnabled)
 	paintCard(AutoElfBtn, elfUi, AutoElfEnabled)
 	paintCard(AntiNextbotBtn, antiNbUi, AntiNextbotEnabled)
+	paintCard(HopOnDownBtn, hopDownUi, HopOnDownEnabled)
 end
 updateVisuals()
-
-ToggleMenuBtn.Activated:Connect(function()
-	MainFrame.Visible = not MainFrame.Visible
-end)
+ToggleMenuBtn.Activated:Connect(function() MainFrame.Visible = not MainFrame.Visible end)
 
 local function getCharParts()
 	local char = LocalPlayer.Character
@@ -330,10 +247,22 @@ local function tpAfkOnce(force, index)
 	tpInstant(hrp, hum, stand)
 end
 
-local function setHoldW(state)
-	if not VirtualInputManager or state == isHoldingElfW then return end
-	isHoldingElfW = state
-	pcall(function() VirtualInputManager:SendKeyEvent(state, Enum.KeyCode.W, false, game) end)
+local function setJoyPull(state)
+	if not VirtualInputManager then return end
+	if state then
+		if joyHeld then return end
+		joyHeld = true
+		pcall(function()
+			VirtualInputManager:SendTouchEvent(JOY_TOUCH_ID, 0, JOY_CENTER_POS.X, JOY_CENTER_POS.Y)
+			VirtualInputManager:SendTouchEvent(JOY_TOUCH_ID, 1, JOY_PULL_POS.X, JOY_PULL_POS.Y)
+		end)
+	else
+		if not joyHeld then return end
+		joyHeld = false
+		pcall(function()
+			VirtualInputManager:SendTouchEvent(JOY_TOUCH_ID, 2, JOY_PULL_POS.X, JOY_PULL_POS.Y)
+		end)
+	end
 end
 
 local function setNoclip(char, state)
@@ -345,9 +274,8 @@ local function setNoclip(char, state)
 	end
 end
 
--- === Auto Join Game / Exit ===
 local function isShown(g)
-	if g.AbsoluteSize.X <= 0 or g.AbsoluteSize.Y <= 0 then return false end
+	if not g or not g.Parent or g.AbsoluteSize.X <= 0 or g.AbsoluteSize.Y <= 0 then return false end
 	local cur = g
 	while cur and cur ~= PlayerGui do
 		if cur:IsA("GuiObject") and not cur.Visible then return false end
@@ -357,96 +285,65 @@ local function isShown(g)
 	return true
 end
 
-local function textMatchesExitOrPlay(t)
-	local s = string.lower(tostring(t or ""))
-	return string.find(s, "exit", 1, true) ~= nil
-		or string.find(s, "play", 1, true) ~= nil
-		or string.find(s, "join", 1, true) ~= nil
-		or string.find(s, "again", 1, true) ~= nil
+local function resolveGuiPath(segs)
+	local cur = PlayerGui
+	for _, n in ipairs(segs) do cur = cur and cur:FindFirstChild(n); if not cur then return nil end end
+	return cur
 end
 
-local function matchesExitBtn(g)
-	if textMatchesExitOrPlay(g.Name) then return true end
-	if (g:IsA("TextButton") or g:IsA("TextLabel")) and textMatchesExitOrPlay(g.Text) then return true end
-	for _, d in ipairs(g:GetDescendants()) do
-		if (d:IsA("TextLabel") or d:IsA("TextButton")) and textMatchesExitOrPlay(d.Text) then
-			return true
-		end
-	end
-	return false
-end
-
-local lastGuiScan = 0
-local cachedExitBtn = nil
-
-local function findExitButton()
-	local now = os.clock()
-	if (now - lastGuiScan) < 0.6 then
-		return (cachedExitBtn and cachedExitBtn.Parent) and cachedExitBtn or nil
-	end
-	lastGuiScan = now
-	cachedExitBtn = nil
-
-	for _, g in ipairs(PlayerGui:GetDescendants()) do
-		if not g:IsDescendantOf(ScreenGui) then
-			if (g:IsA("TextButton") or g:IsA("ImageButton")) and isShown(g) and matchesExitBtn(g) then
-				cachedExitBtn = g
-				return g
-			elseif (g:IsA("TextLabel") or g:IsA("TextButton")) and textMatchesExitOrPlay(g.Text) and isShown(g) then
-				local cur = g
-				while cur and cur ~= PlayerGui do
-					if cur:IsA("TextButton") or cur:IsA("ImageButton") then
-						cachedExitBtn = cur
-						return cur
-					end
-					cur = cur.Parent
-				end
-			end
-		end
-	end
-	return nil
-end
-
-local function pressButton(btn)
-	if not btn or not btn.Parent then return end
-	pcall(function()
-		if type(firesignal) == "function" then
-			firesignal(btn.MouseButton1Click)
-			firesignal(btn.Activated)
-		end
-	end)
-	pcall(function()
-		if type(getconnections) == "function" then
-			for _, c in ipairs(getconnections(btn.MouseButton1Click)) do c:Fire() end
-			for _, c in ipairs(getconnections(btn.Activated)) do c:Fire() end
-		end
-	end)
-	if VirtualInputManager then
+local function fireUiButton(obj)
+	if not obj or not obj:IsA("GuiObject") then return false end
+	local btn = obj:IsA("GuiButton") and obj or obj:FindFirstAncestorWhichIsA("GuiButton")
+	local fired = false
+	if btn then
 		pcall(function()
-			local pos = btn.AbsolutePosition + btn.AbsoluteSize / 2
-			local inset = GuiService:GetGuiInset()
-			local x, y = pos.X + inset.X, pos.Y + inset.Y
-			VirtualInputManager:SendMouseButtonEvent(x, y, 0, true, game, 0)
-			task.wait(0.06)
-			VirtualInputManager:SendMouseButtonEvent(x, y, 0, false, game, 0)
+			if type(firesignal) == "function" then firesignal(btn.MouseButton1Click); firesignal(btn.Activated); fired = true end
+			if type(getconnections) == "function" then
+				for _, c in ipairs(getconnections(btn.MouseButton1Click)) do c:Fire(); fired = true end
+				for _, c in ipairs(getconnections(btn.Activated)) do c:Fire(); fired = true end
+			end
 		end)
 	end
-	cachedExitBtn = nil
-	lastGuiScan = 0
+	if VirtualInputManager and obj.AbsoluteSize.X > 0 and obj.AbsoluteSize.Y > 0 then
+		pcall(function()
+			local pos, inset = obj.AbsolutePosition + obj.AbsoluteSize * 0.5, GuiService:GetGuiInset()
+			local x, y = pos.X + inset.X, pos.Y + inset.Y
+			VirtualInputManager:SendTouchEvent(TOUCH_ID, 0, x, y); VirtualInputManager:SendTouchEvent(TOUCH_ID, 2, x, y)
+			VirtualInputManager:SendMouseButtonEvent(x, y, 0, true, game, 0); VirtualInputManager:SendMouseButtonEvent(x, y, 0, false, game, 0)
+			fired = true
+		end)
+	end
+	return fired or btn ~= nil
 end
 
-task.spawn(function()
-	while true do
-		task.wait(1.5)
-		if AfkFarmEnabled or AutoItemEnabled or AutoElfEnabled or AntiNextbotEnabled or afkPendingStart then
-			local btn = findExitButton()
-			if btn then
-				pressButton(btn)
-				task.wait(1.2)
-			end
+local function triggerServerHop(reason)
+	if isHopping or (os.clock() - lastHopTime) < HOP_COOLDOWN then return end
+	isHopping, lastHopTime = true, os.clock()
+	setJoyPull(false)
+	setStatus("Đổi SV: " .. tostring(reason))
+
+	local ok, data = pcall(function()
+		return HttpService:JSONDecode(game:HttpGet(string.format("https://games.roblox.com/v1/games/%d/servers/Public?sortOrder=Asc&limit=100", game.PlaceId)))
+	end)
+	if ok and type(data) == "table" and type(data.data) == "table" then
+		local pool = {}
+		for _, srv in ipairs(data.data) do
+			if srv.id ~= game.JobId and (srv.playing or 0) < (srv.maxPlayers or 20) then table.insert(pool, srv.id) end
 		end
+		if #pool > 0 and pcall(function() TeleportService:TeleportToPlaceInstance(game.PlaceId, pool[math.random(#pool)], LocalPlayer) end) then return end
 	end
-end)
+	pcall(function() TeleportService:Teleport(game.PlaceId, LocalPlayer) end)
+	task.delay(4, function() isHopping = false end)
+end
+
+local function isPlayerDownedOrDead()
+	local char, _, hum = getCharParts()
+	if hum and (hum.Health <= 0 or hum:GetState() == Enum.HumanoidStateType.Dead or hum:GetState() == Enum.HumanoidStateType.Ragdoll) then return true, "state_down" end
+	if char and (char:GetAttribute("Downed") == true or char:GetAttribute("Knocked") == true) then return true, "attr_down" end
+	local fallen = PlayerGui:FindFirstChild("GameHud") and PlayerGui.GameHud:FindFirstChild("Fallen")
+	if fallen and fallen:IsA("GuiObject") and fallen.Visible then return true, "fallen_ui" end
+	return false
+end
 
 local function isElfModel(m)
 	return string.find(string.lower(m.Name), "elf", 1, true) ~= nil
@@ -524,7 +421,6 @@ local function collectElves()
 	return list
 end
 
-local lastTouch = 0
 local function safeTouch(hrp, part)
 	if not hrp or not part or not part.Parent then return end
 	if os.clock() - lastTouch < 0.25 then return end
@@ -538,59 +434,58 @@ local function safeTouch(hrp, part)
 end
 
 LocalPlayer.Idled:Connect(function()
-	if not (AfkFarmEnabled or afkPendingStart) then return end
-	pcall(function()
-		VirtualUser:CaptureController()
-		VirtualUser:ClickButton2(Vector2.new(0, 0))
-	end)
+	if AfkFarmEnabled or afkPendingStart then
+		pcall(function() VirtualUser:CaptureController(); VirtualUser:ClickButton2(Vector2.zero) end)
+	end
 end)
 
--- ANTI NEXTBOT: doi qua lai giua 2 mat phang den khi bot bien mat/roi khoi tam
-RunService.Heartbeat:Connect(function()
-	local _, hrp, hum = getCharParts()
-	if not hrp then
-		dodgeActive = false
-		return
+task.spawn(function()
+	while true do
+		task.wait(1.2)
+		if not isHopping and (os.clock() - lastAutoUiClick) >= 1.2 and (AfkFarmEnabled or AutoItemEnabled or AutoElfEnabled or AntiNextbotEnabled or afkPendingStart) then
+			local btn = resolveGuiPath(PATH_AUTO_EXIT)
+			if not (btn and isShown(btn)) then btn = resolveGuiPath(PATH_AUTO_JOIN) end
+			if btn and isShown(btn) then lastAutoUiClick = os.clock(); fireUiButton(btn) end
+		end
 	end
+end)
+
+RunService.Heartbeat:Connect(function()
+	if HopOnDownEnabled and not isHopping then
+		local down, reason = isPlayerDownedOrDead()
+		if down then triggerServerHop(reason); return end
+	end
+
+	local _, hrp, hum = getCharParts()
+	if not hrp then dodgeActive = false; return end
 
 	if AntiNextbotEnabled then
 		local curPos = getStandPos(activePlatformIndex)
-		local botNearCurrent = isNextbotNear(curPos, DODGE_DISTANCE) or isNextbotNear(hrp.Position, DODGE_DISTANCE)
-		if botNearCurrent then
-			dodgeActive = true
-			activeTarget, activeElf, elfArming = nil, nil, false
-			setHoldW(false)
+		if isNextbotNear(curPos, DODGE_DISTANCE) or isNextbotNear(hrp.Position, DODGE_DISTANCE) then
+			dodgeActive, activeTarget, activeElf, elfArming = true, nil, nil, false
+			setJoyPull(false)
 			if (os.clock() - lastDodgeTime) >= DODGE_COOLDOWN then
 				lastDodgeTime = os.clock()
-				local otherIndex = (activePlatformIndex == 1) and 2 or 1
-				local otherPos = getStandPos(otherIndex)
-				local targetIndex = isNextbotNear(otherPos, DODGE_DISTANCE) and activePlatformIndex or otherIndex
-				activePlatformIndex = targetIndex
-				afkTeleportedOnce = true
-				tpInstant(hrp, hum, getStandPos(targetIndex))
-				saveConfig()
+				local other = (activePlatformIndex == 1) and 2 or 1
+				local idx = isNextbotNear(getStandPos(other), DODGE_DISTANCE) and activePlatformIndex or other
+				activePlatformIndex, afkTeleportedOnce = idx, true
+				tpInstant(hrp, hum, getStandPos(idx)); saveConfig()
 			end
 			return
-		else
-			dodgeActive = false
 		end
-	else
-		dodgeActive = false
 	end
+	dodgeActive = false
 
 	if not AfkFarmEnabled or afkPendingStart or isStartingAfk then return end
 	if (AutoElfEnabled and elfArming and activeElf) or (AutoItemEnabled and activeTarget) then return end
-	if not afkTeleportedOnce or not afkPlatforms[activePlatformIndex] or not afkPlatforms[activePlatformIndex].Parent then
-		tpAfkOnce(true, activePlatformIndex)
-	end
+	if not afkTeleportedOnce or not afkPlatforms[activePlatformIndex] or not afkPlatforms[activePlatformIndex].Parent then tpAfkOnce(true, activePlatformIndex) end
 end)
 
--- Loop Auto Elf
 task.spawn(function()
 	while true do
-		if not AutoElfEnabled or dodgeActive then
+		if not AutoElfEnabled or dodgeActive or isHopping then
 			activeElf, elfArming = nil, false
-			setHoldW(false)
+			setJoyPull(false)
 			setNoclip(LocalPlayer.Character, false)
 			task.wait(0.35)
 		else
@@ -604,6 +499,7 @@ task.spawn(function()
 				end
 			end
 			if not best then
+				setJoyPull(false)
 				table.clear(skippedElves)
 				task.wait(0.5)
 			else
@@ -612,7 +508,7 @@ task.spawn(function()
 				if hum and hum.WalkSpeed < ELF_RUN_SPEED then hum.WalkSpeed = ELF_RUN_SPEED end
 				setNoclip(char, true)
 				local t0 = os.clock()
-				while AutoElfEnabled and not dodgeActive and best.target.Parent and best.part.Parent and (os.clock() - t0) < PER_ELF_TIMEOUT do
+				while AutoElfEnabled and not dodgeActive and not isHopping and best.target.Parent and best.part.Parent and (os.clock() - t0) < PER_ELF_TIMEOUT do
 					_, hrp, hum = getCharParts()
 					if not hrp or isNextbotNear(best.part.Position, 12) then
 						skippedElves[best.target] = true
@@ -623,11 +519,11 @@ task.spawn(function()
 					local goal = best.part.Position + Vector3.new(look.X, 0, look.Z) * off
 					hrp.AssemblyLinearVelocity = Vector3.zero
 					hrp.CFrame = CFrame.lookAt(goal, best.part.Position)
-					setHoldW(true)
+					setJoyPull(true)
 					safeTouch(hrp, best.part)
 					task.wait(0.08)
 				end
-				setHoldW(false)
+				setJoyPull(false)
 				setNoclip(LocalPlayer.Character, false)
 				activeElf, elfArming = nil, false
 			end
@@ -635,10 +531,9 @@ task.spawn(function()
 	end
 end)
 
--- Loop Auto Token
 task.spawn(function()
 	while true do
-		if not AutoItemEnabled or dodgeActive or (elfArming and activeElf) then
+		if not AutoItemEnabled or dodgeActive or isHopping or (elfArming and activeElf) then
 			activeTarget = nil
 			task.wait(0.35)
 		else
@@ -658,7 +553,7 @@ task.spawn(function()
 			else
 				activeTarget = best.target
 				local t0 = os.clock()
-				while AutoItemEnabled and not dodgeActive and not (elfArming and activeElf) and best.target.Parent and best.part.Parent and (os.clock() - t0) < PER_ITEM_TIMEOUT do
+				while AutoItemEnabled and not dodgeActive and not isHopping and not (elfArming and activeElf) and best.target.Parent and best.part.Parent and (os.clock() - t0) < PER_ITEM_TIMEOUT do
 					_, hrp, hum = getCharParts()
 					if not hrp or isNextbotNear(best.part.Position, 12) then
 						skippedTargets[best.target] = true
@@ -674,74 +569,36 @@ task.spawn(function()
 	end
 end)
 
+LocalPlayer.CharacterRemoving:Connect(function()
+	setJoyPull(false)
+end)
+
 LocalPlayer.CharacterAdded:Connect(function()
-	setHoldW(false)
-	dodgeActive = false
-	afkTeleportedOnce = false
-	activeTarget, activeElf, elfArming = nil, nil, false
+	setJoyPull(false); dodgeActive, afkTeleportedOnce = false, false; activeTarget, activeElf, elfArming = nil, nil, false
 	if savedAfkState then
-		afkPendingStart, AfkFarmEnabled = true, true
-		updateVisuals()
-		task.wait(1.2)
-		afkPendingStart = false
-		tpAfkOnce(true, activePlatformIndex)
+		afkPendingStart, AfkFarmEnabled = true, true; updateVisuals(); task.wait(1.2); afkPendingStart = false; tpAfkOnce(true, activePlatformIndex)
 	end
 end)
 
-AutoItemBtn.Activated:Connect(function()
-	AutoItemEnabled = not AutoItemEnabled
-	activeTarget = nil
-	table.clear(skippedTargets)
-	updateVisuals()
-	saveConfig()
-end)
-
-AutoElfBtn.Activated:Connect(function()
-	AutoElfEnabled = not AutoElfEnabled
-	activeElf, elfArming = nil, false
-	setHoldW(false)
-	setNoclip(LocalPlayer.Character, false)
-	table.clear(skippedElves)
-	updateVisuals()
-	saveConfig()
-end)
-
-AntiNextbotBtn.Activated:Connect(function()
-	AntiNextbotEnabled = not AntiNextbotEnabled
-	dodgeActive = false
-	if AntiNextbotEnabled then ensurePlatforms() end
-	updateVisuals()
-	saveConfig()
-end)
+local function bindToggle(btn, getter, setter, onToggle)
+	btn.Activated:Connect(function() setter(not getter()); if onToggle then onToggle() end; updateVisuals(); saveConfig() end)
+end
+bindToggle(AutoItemBtn, function() return AutoItemEnabled end, function(v) AutoItemEnabled = v; activeTarget = nil; table.clear(skippedTargets) end)
+bindToggle(AutoElfBtn, function() return AutoElfEnabled end, function(v) AutoElfEnabled = v; activeElf, elfArming = nil, false; setJoyPull(false); setNoclip(LocalPlayer.Character, false); table.clear(skippedElves) end)
+bindToggle(AntiNextbotBtn, function() return AntiNextbotEnabled end, function(v) AntiNextbotEnabled = v; dodgeActive = false end, function() if AntiNextbotEnabled then ensurePlatforms() end end)
+bindToggle(HopOnDownBtn, function() return HopOnDownEnabled end, function(v) HopOnDownEnabled = v end)
 
 AfkFarmBtn.Activated:Connect(function()
 	if AfkFarmEnabled or afkPendingStart then
-		AfkFarmEnabled, afkPendingStart, savedAfkState = false, false, false
-		afkTeleportedOnce = false
+		AfkFarmEnabled, afkPendingStart, savedAfkState, afkTeleportedOnce = false, false, false, false
 		if not AntiNextbotEnabled then destroyPlatforms() end
-		updateVisuals()
-		saveConfig()
-		return
+		updateVisuals(); saveConfig(); return
 	end
-	AfkFarmEnabled, savedAfkState = true, true
-	updateVisuals()
-	saveConfig()
-	isStartingAfk = true
-	tpAfkOnce(true, activePlatformIndex)
-	task.wait(0.05)
-	isStartingAfk = false
+	AfkFarmEnabled, savedAfkState, isStartingAfk = true, true, true
+	updateVisuals(); saveConfig(); tpAfkOnce(true, activePlatformIndex); task.wait(0.05); isStartingAfk = false
 end)
 
--- Tu dong kich hoat lai theo cau hinh da luu khi chay script
 task.defer(function()
-	if AfkFarmEnabled or AntiNextbotEnabled then
-		ensurePlatforms()
-	end
-	if AfkFarmEnabled then
-		task.wait(0.4)
-		isStartingAfk = true
-		tpAfkOnce(true, activePlatformIndex)
-		task.wait(0.05)
-		isStartingAfk = false
-	end
+	if AfkFarmEnabled or AntiNextbotEnabled then ensurePlatforms() end
+	if AfkFarmEnabled then task.wait(0.4); isStartingAfk = true; tpAfkOnce(true, activePlatformIndex); task.wait(0.05); isStartingAfk = false end
 end)
