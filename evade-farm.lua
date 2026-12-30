@@ -33,20 +33,32 @@ local AFK_PLATFORM_COLOR = Color3.fromRGB(163, 162, 165)
 local AFK_PLATFORM_MATERIAL = Enum.Material.SmoothPlastic
 local DODGE_DISTANCE, DODGE_COOLDOWN = 35, 0.45
 local ELF_SLIDE_RANGE, ELF_SLIDE_SPEED, ELF_RUN_SPEED = 3.2, 4.2, 34
-local PER_ITEM_TIMEOUT, PER_ELF_TIMEOUT = 6, 12
+local PER_ITEM_TIMEOUT, PER_ELF_TIMEOUT = 6, 4.5
 local TICKET_ROOT_NAME = "Tickets"
 local TOUCH_ID, HOP_COOLDOWN = 73, 12
 
--- Joystick pull config: giữ từ 700 kéo xuống 600
-local JOY_CENTER_POS = Vector2.new(0, 700)
-local JOY_PULL_POS = Vector2.new(0, 600)
+-- Cơ chế di chuyển lấy từ script INF Slide
+local JOY_CENTER_POS = Vector2.new(0, 400)
+local JOY_PULL_POS = Vector2.new(0, 500)
 local JOY_TOUCH_ID = 31
+local DOWN_MAGNITUDE = 1.0
+local USE_CAMERA_DOWN = true
 
 local PATH_AUTO_JOIN = { "HomePage", "Root", "MainMenu", "Center", "Buttons", "Frame", "B", "ImageButton" }
 local PATH_AUTO_EXIT = { "Shared", "Popups", "Rewards", "Frame", "Entire", "Tabs", "Mover", "Exit" }
 
 local VirtualInputManager = nil
 pcall(function() VirtualInputManager = game:GetService("VirtualInputManager") end)
+
+local controlModule = nil
+pcall(function()
+	local ps = LocalPlayer:WaitForChild("PlayerScripts", 3)
+	local pm = ps and ps:FindFirstChild("PlayerModule")
+	if pm and type(require) == "function" then
+		local mod = require(pm)
+		if mod and mod.GetControls then controlModule = mod:GetControls() end
+	end
+end)
 
 local AfkFarmEnabled, AutoItemEnabled, AutoElfEnabled, AntiNextbotEnabled, HopOnDownEnabled = false, false, false, false, false
 local elfArming, afkPendingStart, savedAfkState = false, false, false
@@ -55,7 +67,7 @@ local activePlatformIndex = 1
 local activeTarget, activeElf = nil, nil
 local skippedTargets, skippedElves = {}, {}
 local lastDodgeTime, lastHopTime, lastAutoUiClick, lastTouch = 0, 0, 0, 0
-local isHopping, dodgeActive, joyHeld = false, false, false
+local isHopping, dodgeActive, moveBound = false, false, false
 local StatusLabel = nil
 
 local function saveConfig()
@@ -247,23 +259,59 @@ local function tpAfkOnce(force, index)
 	tpInstant(hrp, hum, stand)
 end
 
-local function setJoyPull(state)
-	if not VirtualInputManager then return end
+-- ===== CÁCH DI CHUYỂN TỪ SCRIPT INF SLIDE =====
+local function getDownVec()
+	local cam = workspace.CurrentCamera
+	if USE_CAMERA_DOWN and cam then
+		local look = cam.CFrame.LookVector
+		local flat = Vector3.new(-look.X, 0, -look.Z)
+		if flat.Magnitude > 1e-4 then return flat.Unit * DOWN_MAGNITUDE end
+	end
+	return Vector3.new(0, 0, DOWN_MAGNITUDE)
+end
+
+local function setInfMove(state)
 	if state then
-		if joyHeld then return end
-		joyHeld = true
+		if moveBound then return end
+		moveBound = true
+		if VirtualInputManager then
+			pcall(function()
+				VirtualInputManager:SendTouchEvent(JOY_TOUCH_ID, 0, JOY_CENTER_POS.X, JOY_CENTER_POS.Y)
+				VirtualInputManager:SendTouchEvent(JOY_TOUCH_ID, 1, JOY_PULL_POS.X, JOY_PULL_POS.Y)
+			end)
+		end
 		pcall(function()
-			VirtualInputManager:SendTouchEvent(JOY_TOUCH_ID, 0, JOY_CENTER_POS.X, JOY_CENTER_POS.Y)
-			VirtualInputManager:SendTouchEvent(JOY_TOUCH_ID, 1, JOY_PULL_POS.X, JOY_PULL_POS.Y)
+			RunService:BindToRenderStep("EvadeElfInfMove", Enum.RenderPriority.Input.Value + 1, function()
+				if not moveBound then return end
+				local char = LocalPlayer.Character
+				local hum = char and char:FindFirstChildOfClass("Humanoid")
+				if not hum or hum.Health <= 0 then return end
+
+				local vec = getDownVec()
+				pcall(function() LocalPlayer:Move(vec, false) end)
+				pcall(function() hum:Move(vec, false) end)
+				if controlModule then
+					pcall(function() controlModule.moveVector = Vector3.new(0, 0, DOWN_MAGNITUDE) end)
+				end
+			end)
 		end)
 	else
-		if not joyHeld then return end
-		joyHeld = false
-		pcall(function()
-			VirtualInputManager:SendTouchEvent(JOY_TOUCH_ID, 2, JOY_PULL_POS.X, JOY_PULL_POS.Y)
-		end)
+		if not moveBound then return end
+		moveBound = false
+		pcall(function() RunService:UnbindFromRenderStep("EvadeElfInfMove") end)
+		if VirtualInputManager then
+			pcall(function()
+				VirtualInputManager:SendTouchEvent(JOY_TOUCH_ID, 2, JOY_PULL_POS.X, JOY_PULL_POS.Y)
+				VirtualInputManager:SendTouchEvent(JOY_TOUCH_ID, 3, JOY_PULL_POS.X, JOY_PULL_POS.Y)
+			end)
+		end
+		pcall(function() LocalPlayer:Move(Vector3.zero, false) end)
+		if controlModule then
+			pcall(function() controlModule.moveVector = Vector3.zero end)
+		end
 	end
 end
+-- ==============================================
 
 local function setNoclip(char, state)
 	if not char then return end
@@ -329,7 +377,7 @@ end
 local function triggerServerHop(reason)
 	if isHopping or (os.clock() - lastHopTime) < HOP_COOLDOWN then return end
 	isHopping, lastHopTime = true, os.clock()
-	setJoyPull(false)
+	setInfMove(false)
 	setStatus("Đổi SV: " .. tostring(reason))
 
 	local ok, data = pcall(function()
@@ -473,7 +521,7 @@ RunService.Heartbeat:Connect(function()
 		local curPos = getStandPos(activePlatformIndex)
 		if isNextbotNear(curPos, DODGE_DISTANCE) or isNextbotNear(hrp.Position, DODGE_DISTANCE) then
 			dodgeActive, activeTarget, activeElf, elfArming = true, nil, nil, false
-			setJoyPull(false)
+			setInfMove(false)
 			if (os.clock() - lastDodgeTime) >= DODGE_COOLDOWN then
 				lastDodgeTime = os.clock()
 				local other = (activePlatformIndex == 1) and 2 or 1
@@ -495,7 +543,7 @@ task.spawn(function()
 	while true do
 		if not AutoElfEnabled or dodgeActive or isHopping then
 			activeElf, elfArming = nil, false
-			setJoyPull(false)
+			setInfMove(false)
 			setNoclip(LocalPlayer.Character, false)
 			task.wait(0.35)
 		else
@@ -503,13 +551,13 @@ task.spawn(function()
 			local list = hrp and collectElves() or {}
 			local best, bestD = nil, math.huge
 			for _, e in ipairs(list) do
-				if not skippedElves[e.target] and not isNextbotNear(e.pos, 12) then
+				if not skippedElves[e.target] and e.part.Transparency < 1 and not isNextbotNear(e.pos, 12) then
 					local d = (hrp.Position - e.pos).Magnitude
 					if d < bestD then best, bestD = e, d end
 				end
 			end
 			if not best then
-				setJoyPull(false)
+				setInfMove(false)
 				table.clear(skippedElves)
 				task.wait(0.5)
 			else
@@ -518,9 +566,13 @@ task.spawn(function()
 				if hum and hum.WalkSpeed < ELF_RUN_SPEED then hum.WalkSpeed = ELF_RUN_SPEED end
 				setNoclip(char, true)
 				local t0 = os.clock()
-				while AutoElfEnabled and not dodgeActive and not isHopping and best.target.Parent and best.part.Parent and (os.clock() - t0) < PER_ELF_TIMEOUT do
+				while AutoElfEnabled and not dodgeActive and not isHopping and best.target.Parent and best.part.Parent and best.part.Transparency < 1 and (os.clock() - t0) < PER_ELF_TIMEOUT do
 					_, hrp, hum = getCharParts()
 					if not hrp or isNextbotNear(best.part.Position, 12) then
+						skippedElves[best.target] = true
+						break
+					end
+					if (hrp.Position - best.part.Position).Magnitude > 80 and (os.clock() - t0) > 0.6 then
 						skippedElves[best.target] = true
 						break
 					end
@@ -529,11 +581,12 @@ task.spawn(function()
 					local goal = best.part.Position + Vector3.new(look.X, 0, look.Z) * off
 					hrp.AssemblyLinearVelocity = Vector3.zero
 					hrp.CFrame = CFrame.lookAt(goal, best.part.Position)
-					setJoyPull(true)
+					setInfMove(true)
 					safeTouch(hrp, best.part)
 					task.wait(0.08)
 				end
-				setJoyPull(false)
+				skippedElves[best.target] = true
+				setInfMove(false)
 				setNoclip(LocalPlayer.Character, false)
 				activeElf, elfArming = nil, false
 			end
@@ -580,11 +633,11 @@ task.spawn(function()
 end)
 
 LocalPlayer.CharacterRemoving:Connect(function()
-	setJoyPull(false)
+	setInfMove(false)
 end)
 
 LocalPlayer.CharacterAdded:Connect(function()
-	setJoyPull(false); dodgeActive, afkTeleportedOnce = false, false; activeTarget, activeElf, elfArming = nil, nil, false
+	setInfMove(false); dodgeActive, afkTeleportedOnce = false, false; activeTarget, activeElf, elfArming = nil, nil, false
 	if savedAfkState then
 		afkPendingStart, AfkFarmEnabled = true, true; updateVisuals(); task.wait(1.2); afkPendingStart = false; tpAfkOnce(true, activePlatformIndex)
 	end
@@ -594,7 +647,7 @@ local function bindToggle(btn, getter, setter, onToggle)
 	btn.Activated:Connect(function() setter(not getter()); if onToggle then onToggle() end; updateVisuals(); saveConfig() end)
 end
 bindToggle(AutoItemBtn, function() return AutoItemEnabled end, function(v) AutoItemEnabled = v; activeTarget = nil; table.clear(skippedTargets) end)
-bindToggle(AutoElfBtn, function() return AutoElfEnabled end, function(v) AutoElfEnabled = v; activeElf, elfArming = nil, false; setJoyPull(false); setNoclip(LocalPlayer.Character, false); table.clear(skippedElves) end)
+bindToggle(AutoElfBtn, function() return AutoElfEnabled end, function(v) AutoElfEnabled = v; activeElf, elfArming = nil, false; setInfMove(false); setNoclip(LocalPlayer.Character, false); table.clear(skippedElves) end)
 bindToggle(AntiNextbotBtn, function() return AntiNextbotEnabled end, function(v) AntiNextbotEnabled = v; dodgeActive = false end, function() if AntiNextbotEnabled then ensurePlatforms() end end)
 bindToggle(HopOnDownBtn, function() return HopOnDownEnabled end, function(v) HopOnDownEnabled = v end)
 
