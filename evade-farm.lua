@@ -37,9 +37,9 @@ local PER_ITEM_TIMEOUT, PER_ELF_TIMEOUT = 6, 12
 local TICKET_ROOT_NAME = "Tickets"
 local TOUCH_ID, HOP_COOLDOWN = 73, 12
 
--- Joystick pull config: giữ từ 800 kéo xuống 700
-local JOY_CENTER_POS = Vector2.new(0, 800)
-local JOY_PULL_POS = Vector2.new(0, 700)
+-- Joystick pull config: giữ từ 700 kéo xuống 600
+local JOY_CENTER_POS = Vector2.new(0, 700)
+local JOY_PULL_POS = Vector2.new(0, 600)
 local JOY_TOUCH_ID = 31
 
 local PATH_AUTO_JOIN = { "HomePage", "Root", "MainMenu", "Center", "Buttons", "Frame", "B", "ImageButton" }
@@ -308,8 +308,18 @@ local function fireUiButton(obj)
 		pcall(function()
 			local pos, inset = obj.AbsolutePosition + obj.AbsoluteSize * 0.5, GuiService:GetGuiInset()
 			local x, y = pos.X + inset.X, pos.Y + inset.Y
-			VirtualInputManager:SendTouchEvent(TOUCH_ID, 0, x, y); VirtualInputManager:SendTouchEvent(TOUCH_ID, 2, x, y)
-			VirtualInputManager:SendMouseButtonEvent(x, y, 0, true, game, 0); VirtualInputManager:SendMouseButtonEvent(x, y, 0, false, game, 0)
+			VirtualInputManager:SendTouchEvent(TOUCH_ID, 0, x, y)
+			task.wait(0.05)
+			VirtualInputManager:SendTouchEvent(TOUCH_ID, 2, x, y)
+			fired = true
+		end)
+	end
+	if not fired and VirtualInputManager and obj.AbsoluteSize.X > 0 and obj.AbsoluteSize.Y > 0 then
+		pcall(function()
+			local pos, inset = obj.AbsolutePosition + obj.AbsoluteSize * 0.5, GuiService:GetGuiInset()
+			local x, y = pos.X + inset.X, pos.Y + inset.Y
+			VirtualInputManager:SendMouseButtonEvent(x, y, 0, true, game, 0)
+			VirtualInputManager:SendMouseButtonEvent(x, y, 0, false, game, 0)
 			fired = true
 		end)
 	end
